@@ -288,6 +288,7 @@ dialog.dlg6::backdrop{background:rgba(0,0,0,.5)}
 .ldrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}.ldrow b{font-size:14px;word-break:break-word}.ldmsg{white-space:pre-wrap;font:inherit;font-size:13.5px;background:var(--accent-soft);border-radius:10px;padding:10px 12px;margin:0 0 10px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:640px){.ldrow{flex-direction:column;align-items:stretch}}
 .localcta{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px dashed var(--accent);background:var(--accent-soft);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:14px}
+.dlrow .dlchk{display:flex;gap:10px;align-items:flex-start;cursor:pointer;flex:1;min-width:0}.dlrow .dlchk input{margin-top:3px;width:18px;height:18px;flex:0 0 auto}
 </style>
 </head>
 <body>
@@ -426,7 +427,7 @@ huggingface-cli upload TU_USUARIO/Temper-1-0.5B-q4f16_1-MLC Temper-MLC .</pre>
 
       <div class="field">
         <span class="lab">Almacenamiento</span>
-        <div class="row" style="margin-top:0"><button class="btn sm" id="btnDelCache">Borrar modelo descargado</button></div>
+        <div class="row" style="margin-top:0"><button class="btn sm" id="btnDelCache">Borrar modelo descargado</button><button class="btn sm" id="btnDownloads" type="button">Ver y desinstalar todos los descargados…</button></div>
         <div class="hint">Libera espacio si ya no vas a usar el modelo seleccionado.</div>
       </div>
     </aside>
@@ -486,9 +487,22 @@ huggingface-cli upload TU_USUARIO/Temper-1-0.5B-q4f16_1-MLC Temper-MLC .</pre>
   </div>
   <div class="row foot"><button class="btn ghost sm" id="ldClear" type="button">Quitar todos de la lista</button></div>
 </dialog>
+<dialog id="dlDlg" class="dlg6 wide" aria-labelledby="dlTitle">
+  <div class="cat-top">
+    <div class="cat-title"><h2 id="dlTitle">Mis descargas</h2><button class="btn sm" id="dlClose" type="button">Cerrar</button></div>
+    <p class="hint" style="margin:4px 0 6px">Todo lo que la app ha descargado en este navegador: modelos, el oído (Whisper) y las voces. Desinstala lo que no uses para liberar espacio; si lo vuelves a necesitar, se descarga otra vez.</p>
+    <div class="progress"><i id="dlBar"></i></div>
+    <p class="hint" id="dlSum" style="margin:6px 0 0"></p>
+  </div>
+  <div class="d6body">
+    <pre id="dlMsg" class="ldmsg" hidden></pre>
+    <div id="dlList"></div>
+  </div>
+  <div class="row foot"><button class="btn sm" id="dlScan" type="button">Volver a buscar</button><button class="btn danger sm" id="dlSel" type="button" disabled>Desinstalar seleccionados</button><button class="btn danger sm" id="dlAll" type="button">Desinstalar todo</button></div>
+</dialog>
 <dialog id="catalog" aria-labelledby="catTitle">
   <div class="cat-top">
-    <div class="cat-title"><h2 id="catTitle">Catálogo de modelos</h2><div class="row" style="margin:0;gap:6px"><button class="btn sm" id="catLocal" type="button">Modelos de mi equipo…</button><button class="btn sm" id="catClose" type="button">Cerrar</button></div></div>
+    <div class="cat-title"><h2 id="catTitle">Catálogo de modelos</h2><div class="row" style="margin:0;gap:6px"><button class="btn sm" id="catDl" type="button">Mis descargas</button><button class="btn sm" id="catLocal" type="button">Modelos de mi equipo…</button><button class="btn sm" id="catClose" type="button">Cerrar</button></div></div>
     <input type="search" id="q" placeholder="Cuéntame qué necesitas: programar en Python, chat en español, mates, rápido…" autocomplete="off" aria-label="Buscar modelo">
     <div class="fchips" id="fchips" role="group" aria-label="Filtros"></div>
     <div class="cat-sum" id="catSum"></div>
@@ -4041,6 +4055,7 @@ const CMDS = [
   { id: "tarea", cmd: "/tarea", args: "<texto>", d: "Añadir una tarea a la lista", run: a => { if (!a) return usage("/tarea", "<lo que hay que hacer>"); const t = taskAdd(a, "manual"); if (t) notify("Tarea añadida (" + tasks.length + " en la lista).", 4000); return true; } },
   { id: "ejecutar", cmd: "/ejecutar", d: "Ejecutar la lista de tareas con el modelo grande", run: () => { runTasks(); return true; } },
   { id: "modelo", cmd: "/modelo", d: "Elegir otro modelo", run: () => { el.btnModel.click(); return true; } },
+  { id: "descargas", cmd: "/descargas", d: "Ver todos los modelos descargados y desinstalar los que quieras", run: () => { openDownloads(); return true; } },
   { id: "locales", cmd: "/locales", d: "Usar modelos de tu equipo (Ollama, LM Studio, archivos .gguf…)", run: () => { openLocal(); return true; } },
   { id: "ajustes", cmd: "/ajustes", d: "Mostrar u ocultar los ajustes", run: () => { toggleSettings(); return true; } },
   { id: "pensar", cmd: "/pensar", args: "[on|off]", d: "Activar o desactivar el modo razonamiento", run: a => {
@@ -4781,6 +4796,147 @@ el.chat.addEventListener("drop", async ev => {
   else notify("No pude leer ese archivo GGUF.");
 }, true);
 
+/* ============================================================
+   Turno 11 · «Mis descargas»: todo lo que la app ha guardado en el navegador
+   (modelos WebLLM, modelos GGUF, oído Whisper y voces Piper), con su tamaño,
+   y botones para desinstalar uno, varios o todos.
+   ============================================================ */
+const DLD = {}; for (const id of ["dlDlg", "dlClose", "dlScan", "dlSum", "dlBar", "dlList", "dlSel", "dlAll", "dlMsg"]) DLD[id] = document.getElementById(id);
+let dlItems = [];
+const fmtBytes = b => b == null ? "?" : b >= 1073741824 ? nf1.format(b / 1073741824) + " GB" : nf0.format(Math.max(1, Math.round(b / 1048576))) + " MB";
+function idbAll(name, store) {
+  return new Promise(res => {
+    let q; try { q = indexedDB.open(name); } catch (e) { res(null); return; }
+    q.onupgradeneeded = () => { try { q.transaction.abort(); } catch (e) {} res(null); };          // no existía: no se crea
+    q.onerror = () => res(null);
+    q.onsuccess = () => {
+      const d = q.result;
+      if (!d.objectStoreNames.contains(store)) { d.close(); res(null); return; }
+      const t = d.transaction(store), s = t.objectStore(store), out = [];
+      const c = s.openCursor();
+      c.onsuccess = () => { const cur = c.result; if (cur) { const v = cur.value; let n = 0; try { n = v && (v.b ? v.b.byteLength : v.byteLength || v.size || (v.onnx && v.onnx.byteLength) || 0) || 0; for (const k in v || {}) if (v[k] && v[k].byteLength && k !== "b") n += v[k].byteLength; } catch (e) {} out.push({ key: cur.key, size: n }); cur.continue(); } else { d.close(); res(out); } };
+      c.onerror = () => { d.close(); res(out); };
+    };
+  });
+}
+const idbDrop = name => new Promise(res => { try { const q = indexedDB.deleteDatabase(name); q.onsuccess = q.onerror = q.onblocked = () => res(); } catch (e) { res(); } });
+
+async function unloadIf(keys) {
+  if (loadedKey && keys.includes(loadedKey.model)) { try { await engine.unload(); } catch (e) {} loadedKey = null; setStatus("idle"); }
+}
+async function storageScan(onStep) {
+  const items = [];
+  const step = t => onStep && onStep(t);
+  // 1) WebLLM
+  step("Buscando modelos WebLLM…");
+  let w = null, cfg = null;
+  try { w = await getWebllm(); cfg = await getAppConfig(); registerCustom(cfg); } catch (e) {}
+  if (w && cfg) {
+    const sizes = new Map();
+    if (cfg.cacheBackend === "cache" && window.caches) {               // tamaño real a partir de la caché del navegador
+      try {
+        for (const cname of await caches.keys()) {
+          if (!/webllm/i.test(cname)) continue;
+          const c = await caches.open(cname);
+          for (const req of await c.keys()) {
+            const base = req.url.split("/resolve/")[0];
+            let n = 0; try { const r = await c.match(req); n = +(r.headers.get("content-length") || 0) || (await r.blob()).size; } catch (e) {}
+            sizes.set(base, (sizes.get(base) || 0) + n);
+          }
+        }
+      } catch (e) {}
+    }
+    const jobs = [];
+    for (const [key, m] of Object.entries(MODELS)) {
+      if (isGG(m) || isLocal(m)) continue;
+      for (const v of ["f16", "f32"]) {
+        const mid = m[v]; if (!mid || (m.custom && !repoOf(key, v))) continue;
+        jobs.push(w.hasModelInCache(mid, cfg).then(ok => { cachedFlags[mid] = ok; if (!ok) return; const rec = cfg.model_list.find(r => r.model_id === mid); const base = rec ? rec.model.replace(/\/+$/, "").replace(/\/resolve\/.*$/, "") : ""; items.push({ id: "mlc:" + mid, kind: "WebLLM", key, name: m.name + (v === "f32" ? " (q4f32)" : ""), size: sizes.has(base) ? sizes.get(base) : null, approx: (() => { const c = CATALOG.find(c => c.key === key); const g = (c && +c.dl) || m.dlGB; return g ? g * 1073741824 : null; })(), del: async () => { await unloadIf([key]); await w.deleteModelAllInfoInCache(mid, cfg); cachedFlags[mid] = false; } }); }, () => {}));
+      }
+    }
+    await Promise.all(jobs);
+  }
+  // 2) GGUF (llama.cpp)
+  step("Buscando modelos GGUF…");
+  try {
+    const lib = await getWllama(), cm = await ggCache(lib), list = await cm.list(), map = ggUrls();
+    const owner = new Map();                                            // url → modelo del catálogo
+    for (const [key, m] of Object.entries(MODELS)) {
+      if (!isGG(m) || m.local) continue;
+      const src = ggSrc(m); if (!src) continue;
+      const u = src.url || map[src.repo + "|" + (src.quant || "")], mm = src.url ? null : map[src.repo + "|" + (src.quant || "") + "|mm"];
+      if (u) { owner.set(u, key); owner.set(u.replace(/-00001-of-(\d{5})\.gguf$/i, ""), key); }
+      if (mm) owner.set(mm, key);
+    }
+    const groups = new Map();
+    for (const e of list) {
+      const url = (e.metadata && e.metadata.originalURL) || e.name;
+      const key = owner.get(url) || owner.get(url.replace(/-\d{5}-of-\d{5}\.gguf$/i, "")) || null;
+      const gk = key || url.replace(/-\d{5}-of-\d{5}\.gguf$/i, "");
+      if (!groups.has(gk)) groups.set(gk, { key, url, entries: [], size: 0 });
+      const g = groups.get(gk); g.entries.push(e); g.size += e.size || 0;
+    }
+    for (const [gk, g] of groups) {
+      const m = g.key && MODELS[g.key];
+      items.push({ id: "gg:" + gk, kind: "llama.cpp", key: g.key, name: m ? m.name : decodeURIComponent(g.url.split("/").pop() || g.url), size: g.size, del: async () => { if (g.key) await unloadIf([g.key]); for (const e of g.entries) { try { await cm.delete(e.name); } catch (x) {} } if (m) cachedFlags[m.f16] = false; } });
+    }
+  } catch (e) {}
+  // 3) oído Whisper y voces Piper
+  step("Buscando voces y oído…");
+  const asr = await idbAll("chat-ia-asr", "f");
+  if (asr && asr.length) items.push({ id: "asr", kind: "Oído", name: "Whisper (reconocimiento de voz local)", size: asr.reduce((s, x) => s + x.size, 0), del: async () => { try { if (stt.asr && stt.asr.dispose) stt.asr.dispose(); } catch (e) {} stt.asr = null; stt.asrKey = ""; asrCache.db = null; await idbDrop("chat-ia-asr"); } });
+  const pv = await idbAll("chat-ia-piper", "v");
+  if (pv && pv.length) items.push({ id: "piper", kind: "Voz", name: `Voces neuronales Piper (${Math.max(1, Math.round(pv.length / 2))})`, size: pv.reduce((s, x) => s + x.size, 0) || null, del: async () => { await idbDrop("chat-ia-piper"); try { piper.voices = {}; } catch (e) {} } });
+  items.sort((a, b) => ((b.size || b.approx || 0) - (a.size || a.approx || 0)));
+  return items;
+}
+async function dlRender() {
+  const total = dlItems.reduce((s, x) => s + (x.size || x.approx || 0), 0);
+  let est = null; try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch (e) {}
+  DLD.dlSum.textContent = dlItems.length
+    ? `${dlItems.length} descarga(s) · ≈ ${fmtBytes(total)}` + (est && est.quota ? ` · el navegador usa ${fmtBytes(est.usage)} de ${fmtBytes(est.quota)} disponibles` : "")
+    : "No hay nada descargado en este navegador." + (est && est.usage ? ` (usa ${fmtBytes(est.usage)} en otros datos)` : "");
+  DLD.dlBar.style.width = est && est.quota ? Math.min(100, est.usage / est.quota * 100).toFixed(1) + "%" : "0%";
+  DLD.dlList.innerHTML = dlItems.map((x, i) => `<div class="ldrow dlrow"><label class="dlchk"><input type="checkbox" data-dli="${i}" aria-label="Seleccionar ${esc(x.name)}"><span><b>${esc(x.name)}</b>
+      <span class="hint" style="display:block">${esc(x.kind)} · ${x.size != null ? fmtBytes(x.size) : x.approx ? "≈ " + fmtBytes(x.approx) : "tamaño desconocido"}${x.key && loadedKey && loadedKey.model === x.key ? " · cargado ahora" : ""}</span></span></label>
+    <div class="row" style="margin:0;flex-wrap:nowrap">${x.key && MODELS[x.key] ? `<button class="btn sm" type="button" data-dluse="${i}">Usar</button>` : ""}<button class="btn danger sm" type="button" data-dldel="${i}">Desinstalar</button></div></div>`).join("") ||
+    '<p class="hint">Cuando descargues modelos aparecerán aquí. Los modelos de tu equipo (Ollama, LM Studio, archivos) no se guardan en el navegador: se gestionan en «Modelos de mi equipo».</p>';
+  DLD.dlAll.disabled = !dlItems.length; dlSelUpd();
+}
+function dlSelUpd() { const n = DLD.dlList.querySelectorAll("[data-dli]:checked").length; DLD.dlSel.disabled = !n; DLD.dlSel.textContent = n ? `Desinstalar seleccionados (${n})` : "Desinstalar seleccionados"; }
+function dlMsg(t) { DLD.dlMsg.textContent = t; DLD.dlMsg.hidden = !t; }
+async function dlScan() {
+  DLD.dlScan.disabled = true; dlMsg("Buscando lo que hay descargado…");
+  try { dlItems = await storageScan(dlMsg); dlMsg(""); } catch (e) { dlMsg("Error al buscar: " + ((e && e.message) || e)); }
+  DLD.dlScan.disabled = false; await dlRender();
+}
+async function dlRemove(list) {
+  let ok = 0, freed = 0;
+  for (const x of list) {
+    dlMsg(`Desinstalando ${x.name}…`);
+    try { await x.del(); ok++; freed += x.size || x.approx || 0; } catch (e) { dlMsg(`No pude desinstalar ${x.name}: ${(e && e.message) || e}`); }
+  }
+  await dlScan();
+  dlMsg(ok ? `Desinstalado(s) ${ok}: liberados ≈ ${fmtBytes(freed)}.` : "");
+  syncUI(); if (document.getElementById("catalog").open) renderCatalog();
+}
+function armed(btn, label, fn) {                                       // pide confirmación con un segundo clic
+  if (btn.dataset.armed === "1") { btn.dataset.armed = ""; btn.textContent = label; fn(); return; }
+  btn.dataset.armed = "1"; const old = btn.textContent; btn.textContent = "¿Seguro? Pulsa otra vez";
+  setTimeout(() => { if (btn.dataset.armed === "1") { btn.dataset.armed = ""; btn.textContent = old; } }, 4000);
+}
+function openDownloads() { dlgOpen(DLD.dlDlg); dlItems = []; DLD.dlList.innerHTML = ""; dlScan(); }
+DLD.dlClose.addEventListener("click", () => DLD.dlDlg.close());
+DLD.dlScan.addEventListener("click", dlScan);
+DLD.dlList.addEventListener("change", dlSelUpd);
+DLD.dlList.addEventListener("click", ev => {
+  const d = ev.target.closest("[data-dldel]"), u = ev.target.closest("[data-dluse]");
+  if (d) { const x = dlItems[+d.dataset.dldel]; armed(d, "Desinstalar", () => dlRemove([x])); }
+  else if (u) { const x = dlItems[+u.dataset.dluse]; DLD.dlDlg.close(); pickModel(x.key); }
+});
+DLD.dlSel.addEventListener("click", () => armed(DLD.dlSel, "Desinstalar seleccionados", () => dlRemove([...DLD.dlList.querySelectorAll("[data-dli]:checked")].map(c => dlItems[+c.dataset.dli]))));
+DLD.dlAll.addEventListener("click", () => armed(DLD.dlAll, "Desinstalar todo", () => dlRemove(dlItems.slice())));
+
 /* ---------- eventos ---------- */
 el.chat.addEventListener("click", ev => {
   const b = ev.target.closest("[data-act]"); if (!b) return;
@@ -5044,7 +5200,8 @@ function renderCatalog() {
     ` · ${fits} caben en tu equipo (≈ ${nf1.format(budgetMB(hw) / 1024)} GB de GPU disponibles)` + (rows.length ? " · ordenados de mejor a peor para ti" : "");
   const nLocal = Object.values(MODELS).filter(isLocal).length;
   const cta = `<div class="localcta"><span>${nLocal ? `Tienes ${nLocal} modelo(s) de tu equipo en la lista (filtro «En mi equipo»).` : "¿Ya tienes IAs descargadas (Ollama, LM Studio, archivos .gguf)? Úsalas sin volver a descargarlas."}</span><button class="btn sm${nLocal ? "" : " primary"}" type="button" data-local="1">${nLocal ? "Buscar más" : "Detectar mis modelos"}</button></div>`;
-  $("#catList").innerHTML = (catFilter === "local" || catFilter === "descargados" || !toks.length ? cta : "") + (rows.length
+  const dlcta = catFilter === "descargados" ? `<div class="localcta"><span>¿Quieres liberar espacio? Mira cuánto ocupa cada descarga y desinstala las que no uses.</span><button class="btn sm" type="button" data-dlopen="1">Mis descargas</button></div>` : "";
+  $("#catList").innerHTML = dlcta + (catFilter === "local" || catFilter === "descargados" || !toks.length ? cta : "") + (rows.length
     ? rows.map((r, i) => cardHtml(r, i === 0 && r.f.rank > 0)).join("")
     : '<div class="cat-empty">No encuentro nada con esas palabras. Prueba con «chat», «código», «mates», «rápido» o «español».</div>');
   $("#fchips").innerHTML = FILTERS.map(([k, t]) => `<button class="fchip" type="button" data-f="${k}" aria-pressed="${catFilter === k}">${t}</button>`).join("");
@@ -5069,9 +5226,11 @@ function pickModel(key) {
 }
 $("#q").addEventListener("input", e => { catQuery = e.target.value; renderCatalog(); });
 $("#fchips").addEventListener("click", e => { const b = e.target.closest("[data-f]"); if (b) { catFilter = b.dataset.f; renderCatalog(); } });
-$("#catList").addEventListener("click", e => { const b = e.target.closest("[data-pick]"); if (b) pickModel(b.dataset.pick); else if (e.target.closest("[data-local]")) { dlg.close(); openLocal(true); } });
+$("#catList").addEventListener("click", e => { const b = e.target.closest("[data-pick]"); if (b) pickModel(b.dataset.pick); else if (e.target.closest("[data-local]")) { dlg.close(); openLocal(true); } else if (e.target.closest("[data-dlopen]")) { dlg.close(); openDownloads(); } });
 $("#catClose").addEventListener("click", () => dlg.close());
 $("#catLocal").addEventListener("click", () => { dlg.close(); openLocal(); });
+$("#catDl").addEventListener("click", () => { dlg.close(); openDownloads(); });
+$("#btnDownloads").addEventListener("click", () => openDownloads());
 $("#btnLocal").addEventListener("click", () => openLocal(true));
 el.btnModel.addEventListener("click", () => { autoLocal(); });
 dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
