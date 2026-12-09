@@ -1,30 +1,56 @@
-# Chat IA local
+# Chat IA · con la interfaz de Llama Chat
 
-Un chat con inteligencia artificial que funciona **entero en tu navegador**: sin servidores, sin cuentas y sin enviar tus conversaciones a nadie. Es un solo archivo, `index.html`, pensado para un Chromebook de 4 GB pero válido en cualquier ordenador con Chrome o Edge.
+La interfaz es **Llama Chat**, la app de chat de llama.cpp (`ui/apps/chat` de ggml-org/llama.cpp). Por debajo funcionan todas las funciones de Chat IA, y todo se ejecuta en tu navegador o en tu equipo. No hace falta ningún servidor.
 
-**Úsalo aquí:** https://drac311.github.io/chat-ai/ (cuando GitHub Pages esté activado)
+**Ábrelo aquí:** https://drac311.github.io/chat-ai/ (activa antes GitHub Pages: *Settings → Pages → Branch: main, carpeta / (root)*).
 
-## Qué hace
+## Qué tiene
 
-- **Dos motores:** WebLLM (rápido, usa la GPU con WebGPU) y llama.cpp en el navegador (wllama), que carga cualquier modelo GGUF y funciona también sin GPU.
-- **Más de 160 modelos** con buscador por palabras clave y filtros por tamaño, motor y especialidad. También puedes pegar cualquier GGUF de Hugging Face.
-- **Modelos de tu equipo:** detecta Ollama, LM Studio, llama-server, Jan, KoboldCpp, vLLM, GPT4All… y los archivos `.gguf` o la carpeta de modelos de Ollama, aunque los programas estén cerrados.
-- **Modo de voz** tipo «bola»: por defecto usa **LFM3-Audio 2B**, que escucha y habla él mismo. Alternativas: Whisper local, reconocimiento de Chrome y voces neuronales Piper.
-- **Memoria en forma de grafo**, con una vista de árbol que crece y se puede podar. Opcionalmente recuerda entre conversaciones.
-- **Lista de tareas por voz** que luego cumple un modelo más grande.
-- **Modo agente** con herramientas: buscar en internet, un navegador de lectura y una carpeta de tu ordenador para leer, crear y editar archivos, siempre con tu permiso.
-- **Comandos «/»** y skills propios, todos con interruptores.
-- Estadísticas (tok/s, tokens), contexto ajustable, parar, editar y regenerar.
+De Llama Chat:
 
-## Privacidad
+- chat con streaming
+- bloques de razonamiento
+- editar y regenerar con ramas
+- pestañas, búsqueda, importar y exportar
+- adjuntos
+- Markdown, código, KaTeX y Mermaid
+- tema claro u oscuro
+- se instala como app (PWA)
+- atajos de teclado
+- selector de modelos con carga y estado
+- herramientas del navegador y servidores MCP
 
-Los modelos se descargan una vez y se guardan en tu navegador. Todo se ejecuta en tu equipo. Hay tres excepciones, solo si tú las activas:
+De Chat IA (en la barra lateral y con «/» en el mensaje):
 
-- el reconocimiento de voz de Chrome, que envía el audio a Google;
-- las herramientas de internet del agente;
-- la conexión con programas como Ollama, que también corren en tu equipo.
+- **Motores:**
+  - WebLLM (GPU)
+  - llama.cpp en WebAssembly (GGUF, con GPU o CPU)
+  - los programas de tu equipo: Ollama, LM Studio, llama-server, Jan…
+- **Más de 150 modelos** en el selector de Llama Chat, con los recomendados para tu equipo arriba. También tienes el catálogo con búsqueda.
+- **Modelos de mi equipo:** detecta los que ya tienes descargados (Ollama, LM Studio, archivos .gguf) aunque esos programas estén cerrados.
+- **Modo voz** con la bola. Oye con LFM3-Audio, Whisper o Chrome, y habla con LFM3-Audio, Piper o la voz del navegador.
+- **Memoria en grafo:** se ve en árbol o en red, y puedes podar ramas. Puede recordar entre conversaciones.
+- **Tareas:** las dictas por voz o las escribes, y un modelo más grande las hace en el chat.
+- **Agente:** búsqueda web, navegador propio y carpeta de tu ordenador (crear, editar y subir archivos). Las herramientas salen en Llama Chat como herramientas del servidor y piden permiso antes de usarse.
+- **Comandos y skills:** /voz, /memoria, /recuerda, /buscar, /web, /leer, /resumir, /traducir, /corregir… Se activan o desactivan con interruptores.
+- **Mis descargas:** ve todo lo descargado y desinstala lo que quieras, o todo de una vez.
+- Estadísticas de cada respuesta (tokens y tk/s), ventana de contexto con detección automática, y vigilancia de cargas atascadas.
 
-## Notas
+La interfaz clásica de Chat IA sigue disponible en `chatia.html`.
 
-- Necesita Chrome o Edge recientes. WebGPU es necesario para los modelos WebLLM, no para los GGUF.
-- Para usar Ollama desde esta web, permite su origen: `OLLAMA_ORIGINS=https://drac311.github.io` (y reinicia Ollama). En LM Studio activa «Enable CORS».
+## Cómo funciona
+
+- `chatia-server.js` se carga antes que Llama Chat y hace de **llama-server virtual**: responde a `/props`, `/v1/models`, `/models/load`, `/models/sse`, `/v1/chat/completions` y `/tools` en el propio navegador.
+- El trabajo lo hace `chatia.html` (los motores de siempre), que va en un marco oculto y se muestra encima solo cuando abres uno de sus paneles.
+- Si en `config.json` pones `{ "server": "http://localhost:8080" }`, Llama Chat habla con tu llama-server real.
+
+## Código fuente
+
+En `fuente/`:
+
+- `llama-chat.patch`: los cambios a Llama Chat. Son la extensión `chatia` (comandos «/» y el puente con la app) y los botones de la barra lateral.
+- `embed.js` y `patch13.py`: el modo «dentro de Llama Chat» de Chat IA.
+- `chatia-server.js`
+- `build.sh`
+
+Llama Chat es de ggml-org/llama.cpp (licencia MIT).

@@ -1,0 +1,340 @@
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/components/app/navigation/SidebarNavigation/SidebarNavigationActions.svelte /home/claude/lc/ui/apps/chat/src/lib/components/app/navigation/SidebarNavigation/SidebarNavigationActions.svelte
+--- /tmp/lcpp/ui/apps/chat/src/lib/components/app/navigation/SidebarNavigation/SidebarNavigationActions.svelte	2026-12-09 13:43:41.478862733 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/components/app/navigation/SidebarNavigation/SidebarNavigationActions.svelte	2026-12-09 13:52:44.741044250 +0100
+@@ -53,7 +53,14 @@
+ 
+ 	/** Click handler of one icon strip item: a sidebar action or a route. */
+ 	function itemClickHandler(item: DesktopIconStripItem): (() => void) | undefined {
+-		const { action, route } = item;
++		const { action, route, ext } = item;
++
++		if (ext) {
++			return () =>
++				(
++					window as unknown as { __chatiaOpen?: (what: string) => void }
++				).__chatiaOpen?.(ext);
++		}
+ 
+ 		if (action) {
+ 			return () => onAction?.(action);
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/constants/ui.constants.ts /home/claude/lc/ui/apps/chat/src/lib/constants/ui.constants.ts
+--- /tmp/lcpp/ui/apps/chat/src/lib/constants/ui.constants.ts	2026-12-09 13:43:41.479933129 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/constants/ui.constants.ts	2026-12-09 13:52:44.742717407 +0100
+@@ -10,6 +10,14 @@
+ import Plus from '@lucide/svelte/icons/plus';
+ import Search from '@lucide/svelte/icons/search';
+ import Settings from '@lucide/svelte/icons/settings';
++import AudioLines from '@lucide/svelte/icons/audio-lines';
++import Library from '@lucide/svelte/icons/library';
++import HardDrive from '@lucide/svelte/icons/hard-drive';
++import Network from '@lucide/svelte/icons/network';
++import ListTodo from '@lucide/svelte/icons/list-todo';
++import Bot from '@lucide/svelte/icons/bot';
++import Download from '@lucide/svelte/icons/download';
++import Sparkles from '@lucide/svelte/icons/sparkles';
+ import McpLogo from '#lib/components/app/misc/McpLogo.svelte';
+ import { SidebarAction, ToolSource } from '#lib/enums/index.ts';
+ import type { DesktopIconStripItem } from '#lib/types/index.ts';
+@@ -201,7 +209,16 @@
+ 		icon: Settings,
+ 		keys: SHORTCUT_SETTINGS,
+ 		tooltip: 'Settings'
+-	}
++	},
++	// Chat IA: panels of the hidden Chat IA page (chatia.html), opened over the app
++	{ ext: 'voice', icon: AudioLines, tooltip: 'Modo voz' },
++	{ ext: 'catalog', icon: Library, tooltip: 'Catálogo de modelos' },
++	{ ext: 'local', icon: HardDrive, tooltip: 'Modelos de mi equipo' },
++	{ ext: 'memory', icon: Network, tooltip: 'Memoria' },
++	{ ext: 'tasks', icon: ListTodo, tooltip: 'Tareas' },
++	{ ext: 'tools', icon: Bot, tooltip: 'Agente y skills' },
++	{ ext: 'downloads', icon: Download, tooltip: 'Mis descargas' },
++	{ ext: 'hub', icon: Sparkles, tooltip: 'Chat IA' }
+ ];
+ 
+ /** A light haptic tap's length where the browser vibrates (Android): a click, not a buzz. */
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/extensions/builtin.ts /home/claude/lc/ui/apps/chat/src/lib/extensions/builtin.ts
+--- /tmp/lcpp/ui/apps/chat/src/lib/extensions/builtin.ts	2026-12-09 13:43:41.482026704 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/extensions/builtin.ts	2026-12-09 13:52:44.737665920 +0100
+@@ -7,9 +7,15 @@
+  * in this order: Llama Chat's own tools first. A chat-only build (VITE_PUBLIC_AGENTIC=false) has
+  * no tools, so it is composed without either.
+  */
++const CHATIA: ExtensionManifest = {
++	id: 'chatia',
++	load: () => import('#lib/extensions/chatia/index.ts')
++};
++
+ export const BUILT_IN_EXTENSIONS: ExtensionManifest[] = AGENT_ENABLED
+ 	? [
+ 			{ id: 'built-in-tools', load: () => import('#lib/extensions/built-in-tools/index.ts') },
+-			{ id: 'mcp', load: () => import('#lib/extensions/mcp/index.ts') }
++			{ id: 'mcp', load: () => import('#lib/extensions/mcp/index.ts') },
++			CHATIA
+ 		]
+-	: [];
++	: [CHATIA];
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/extensions/chatia/commands.ts /home/claude/lc/ui/apps/chat/src/lib/extensions/chatia/commands.ts
+--- /tmp/lcpp/ui/apps/chat/src/lib/extensions/chatia/commands.ts	1970-01-01 01:00:00.000000000 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/extensions/chatia/commands.ts	2026-12-09 13:52:23.083875859 +0100
+@@ -0,0 +1,162 @@
++export const CHATIA_COMMANDS: { name: string; args: string; d: string }[] = [
++ {
++  "name": "ayuda",
++  "args": "",
++  "d": "Ver los comandos, skills y herramientas"
++ },
++ {
++  "name": "agente",
++  "args": "[on|off]",
++  "d": "Activar o desactivar el modo agente"
++ },
++ {
++  "name": "herramientas",
++  "args": "",
++  "d": "Abrir las herramientas del agente (con interruptores)"
++ },
++ {
++  "name": "carpeta",
++  "args": "",
++  "d": "Conectar o ver la carpeta de trabajo"
++ },
++ {
++  "name": "navegador",
++  "args": "[dirección o búsqueda]",
++  "d": "Abrir el navegador propio"
++ },
++ {
++  "name": "voz",
++  "args": "",
++  "d": "Empezar una conversación por voz"
++ },
++ {
++  "name": "memoria",
++  "args": "",
++  "d": "Ver el árbol de la memoria"
++ },
++ {
++  "name": "tareas",
++  "args": "",
++  "d": "Abrir la lista de tareas"
++ },
++ {
++  "name": "tarea",
++  "args": "<texto>",
++  "d": "Añadir una tarea a la lista"
++ },
++ {
++  "name": "ejecutar",
++  "args": "",
++  "d": "Ejecutar la lista de tareas con el modelo grande"
++ },
++ {
++  "name": "modelo",
++  "args": "",
++  "d": "Elegir otro modelo"
++ },
++ {
++  "name": "descargas",
++  "args": "",
++  "d": "Ver todos los modelos descargados y desinstalar los que quieras"
++ },
++ {
++  "name": "locales",
++  "args": "",
++  "d": "Usar modelos de tu equipo (Ollama, LM Studio, archivos .gguf…)"
++ },
++ {
++  "name": "ajustes",
++  "args": "",
++  "d": "Mostrar u ocultar los ajustes"
++ },
++ {
++  "name": "pensar",
++  "args": "[on|off]",
++  "d": "Activar o desactivar el modo razonamiento"
++ },
++ {
++  "name": "ctx",
++  "args": "<512-8192>",
++  "d": "Cambiar la ventana de contexto"
++ },
++ {
++  "name": "sistema",
++  "args": "<instrucciones>",
++  "d": "Cambiar las instrucciones del sistema"
++ },
++ {
++  "name": "recuerda",
++  "args": "<dato>",
++  "d": "Guardar algo en la memoria"
++ },
++ {
++  "name": "olvida",
++  "args": "<texto>",
++  "d": "Olvidar los recuerdos que contengan ese texto"
++ },
++ {
++  "name": "buscar",
++  "args": "<consulta>",
++  "d": "Buscar en internet y responder con los resultados"
++ },
++ {
++  "name": "web",
++  "args": "<dirección> [pregunta]",
++  "d": "Leer una página web y responder sobre ella"
++ },
++ {
++  "name": "leer",
++  "args": "<ruta> [pregunta]",
++  "d": "Leer un archivo de la carpeta y preguntar sobre él"
++ },
++ {
++  "name": "resumir",
++  "args": "[texto]",
++  "d": "Resumir un texto (o tu última respuesta)"
++ },
++ {
++  "name": "traducir",
++  "args": "<idioma> [texto]",
++  "d": "Traducir (sin texto, traduce la última respuesta)"
++ },
++ {
++  "name": "corregir",
++  "args": "<texto>",
++  "d": "Corregir ortografía y gramática"
++ },
++ {
++  "name": "explicar",
++  "args": "[tema]",
++  "d": "Explicarlo de forma muy sencilla"
++ },
++ {
++  "name": "codigo",
++  "args": "<código>",
++  "d": "Revisar código: qué hace, fallos y mejora"
++ },
++ {
++  "name": "ideas",
++  "args": "<tema>",
++  "d": "Ocho ideas originales"
++ },
++ {
++  "name": "correo",
++  "args": "<de qué trata>",
++  "d": "Redactar un correo con asunto"
++ },
++ {
++  "name": "pasos",
++  "args": "<tarea>",
++  "d": "Explicar paso a paso, numerado"
++ },
++ {
++  "name": "pros",
++  "args": "<opción>",
++  "d": "Pros, contras y recomendación"
++ },
++ {
++  "name": "formal",
++  "args": "[texto]",
++  "d": "Reescribir en tono formal"
++ }
++];
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/extensions/chatia/index.ts /home/claude/lc/ui/apps/chat/src/lib/extensions/chatia/index.ts
+--- /tmp/lcpp/ui/apps/chat/src/lib/extensions/chatia/index.ts	1970-01-01 01:00:00.000000000 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/extensions/chatia/index.ts	2026-12-09 13:52:34.246580569 +0100
+@@ -0,0 +1,82 @@
++/**
++ * Chat IA: the features of the original "Chat IA" app on top of Llama Chat.
++ *
++ * The engines (WebLLM, llama.cpp in WebAssembly, Ollama/LM Studio/llama-server on the
++ * computer) run in a hidden page, `chatia.html`, that `chatia-server.js` loads and talks
++ * to as if it were a llama-server. This extension adds what that page offers to the
++ * composer (its slash commands and skills) and gives the page a way back into the app:
++ * pick a model, send a message, show a toast.
++ */
++
++import { CHATIA_COMMANDS } from '#lib/extensions/chatia/commands.ts';
++import type { Extension } from '#lib/extensions/types.ts';
++import { chatStore, modelsStore } from '#lib/stores/index.ts';
++import { toast } from 'svelte-sonner';
++
++interface ChatIaBridge {
++	slash(name: string, args: string): Promise<{ send?: string; message?: string; ok?: boolean }>;
++	open(what: string): void;
++}
++
++interface ChatIaWindow {
++	__chatia?: ChatIaBridge;
++	__chatiaHost?: Record<string, unknown>;
++}
++
++const w = window as unknown as ChatIaWindow;
++
++function installHost(): void {
++	w.__chatiaHost = {
++		refreshModels: () => modelsStore.fetchRouterModels(),
++		selectModel: async (id: string) => {
++			await modelsStore.fetchRouterModels();
++			await modelsStore.selectModelById(id);
++		},
++		send: (text: string) => chatStore.sendMessage(text),
++		toast: (text: string, kind?: string) => {
++			if (!text) return;
++
++			if (kind === 'error') toast.error(text);
++			else if (kind === 'success') toast.success(text);
++			else toast(text);
++		}
++	};
++}
++
++const chatia: Extension = {
++	activate(ctx) {
++		installHost();
++
++		for (const c of CHATIA_COMMANDS) {
++			ctx.contribute('composerCommands', {
++				description: c.args ? `${c.d} · /${c.name} ${c.args}` : c.d,
++				isEnabled: () => true,
++				keywords: ['chat ia', c.d],
++				name: c.name,
++				run: async (composer, args) => {
++					const bridge = w.__chatia;
++
++					if (!bridge) {
++						toast('Chat IA todavía se está iniciando. Inténtalo en un momento.');
++
++						return;
++					}
++
++					try {
++						const r = await bridge.slash(c.name, args.trim());
++
++						if (r?.send) await chatStore.sendMessage(r.send);
++						else if (r?.message) toast(r.message);
++					} catch (e) {
++						toast.error(`/${c.name}: ${e instanceof Error ? e.message : String(e)}`);
++					}
++
++					composer.focusInput();
++				},
++				takesArgument: !!c.args
++			});
++		}
++	}
++};
++
++export default chatia;
+diff -ruN -x node_modules -x dist -x .svelte-kit /tmp/lcpp/ui/apps/chat/src/lib/types/navigation.d.ts /home/claude/lc/ui/apps/chat/src/lib/types/navigation.d.ts
+--- /tmp/lcpp/ui/apps/chat/src/lib/types/navigation.d.ts	2026-12-09 13:43:41.486976517 +0100
++++ /home/claude/lc/ui/apps/chat/src/lib/types/navigation.d.ts	2026-12-09 13:52:44.739181329 +0100
+@@ -16,6 +16,8 @@
+ 	activeRoutePrefix?: string;
+ 	activeUrlIncludes?: string;
+ 	keys?: string[];
++	/** Chat IA: opens this panel of the Chat IA page (voice, memory, catalog…) */
++	ext?: string;
+ }
+ 
+ /**
