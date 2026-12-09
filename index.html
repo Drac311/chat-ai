@@ -312,6 +312,7 @@ dialog.dlg6::backdrop{background:rgba(0,0,0,.5)}
           <p id="gpuWarn" class="hint bad" hidden></p>
           <div class="progress" id="progWrap" hidden><i id="progBar"></i></div>
           <div class="plabel" id="progLabel" hidden></div>
+          <button class="btn sm" id="btnCancelLoad" type="button" hidden>Cancelar carga</button>
           <div class="err" id="loadErr" hidden></div>
           <div class="row">
             <button class="btn primary" id="btnLoad">Cargar modelo</button>
@@ -876,8 +877,10 @@ class GgufEngine {
   async unload() { this.info = null; const w = this.w; this.w = null; if (w) { try { await w.exit(); } catch (e) {} } }
   async resetChat() { /* llama.cpp reutiliza solo el prefijo común del prompt: no hay estado que borrar */ }
   interruptGenerate() { if (this.ac) this.ac.abort(); }
+  abortLoad() { this.cancelled = true; try { this.dlc && this.dlc.abort(); } catch (e) {} }
   async reload(modelKey, opts) {
     const m = MODELS[modelKey]; const cb = this.cb || (() => {});
+    this.cancelled = false; this.gpuTO = false; this.dlc = new AbortController();
     cb({ progress: 0, text: "Preparing llama.cpp" });
     const lib = await getWllama();
     await this.unload();
@@ -886,15 +889,45 @@ class GgufEngine {
     let url = localF ? null : await ggResolve(m);
     const mk = gpu => new lib.Wllama({ default: WLL_WASM }, { cacheManager: cm, allowOffline: true, suppressNativeLog: true, logger: lib.LoggerWithoutDebug, parallelDownloads: 3 });
     const tryGpu = settings.ggGpu !== false && !!navigator.gpu && !(hw && hw.webgpu === false);
+    const loadText = gpu => gpu ? "Loading model into the GPU (compiling shaders)" : "Loading model into memory (CPU)";
+    const st = this.dl = { last: Date.now(), done: 0 };
     const params = gpu => ({
-      n_ctx: opts.context_window_size, n_batch: 512, n_gpu_layers: gpu ? 999 : 0, useCache: true,
-      progressCallback: ({ loaded, total }) => cb({ progress: total ? Math.min(0.99, loaded / total) : 0, text: `Fetching GGUF: ${(loaded / 1048576).toFixed(0)}MB fetched` })
+      n_ctx: opts.context_window_size, n_batch: 512, n_gpu_layers: gpu ? 999 : 0, useCache: true, signal: this.dlc.signal,
+      progressCallback: ({ loaded, total }) => {
+        st.last = Date.now();
+        if (total && loaded >= total) { if (!st.done) { st.done = Date.now(); cb({ progress: 1, text: loadText(gpu) }); } }    // descarga terminada: ahora se carga
+        else cb({ progress: total ? Math.min(0.99, loaded / total) : 0, text: `Fetching GGUF: ${(loaded / 1048576).toFixed(0)}MB fetched` });
+      }
     });
-    const load = async gpu => { this.w = mk(gpu); if (localF) { const p = params(gpu); delete p.progressCallback; delete p.useCache; cb({ progress: 0.5, text: "Loading model from your disk" }); await this.w.loadModel(localF, p); } else await this.w.loadModelFromUrl(ggMm(m) ? { url, mmprojUrl: ggMm(m) } : url, params(gpu)); this.gpu = gpu; };
+    // vigilante: descarga parada > 60 s, GPU que no termina en 2 min, o carga en CPU > 5 min
+    const watch = gpu => new Promise((_, rej) => {
+      clearInterval(this.wd);
+      this.wd = setInterval(() => {
+        const now = Date.now();
+        if (this.cancelled) { clearInterval(this.wd); rej(new Error("CANCELLED")); }
+        else if (!st.done && now - st.last > (window.__ggS || 60000)) { clearInterval(this.wd); rej(new Error("STALL")); }
+        else if (st.done && now - st.done > (gpu ? (window.__ggT || 120000) : 300000)) { clearInterval(this.wd); rej(new Error(gpu ? "GPU_TIMEOUT" : "LOAD_TIMEOUT")); }
+      }, 1000);
+    });
+    const cached = localF ? true : await ggIsCached(m);
+    const load = async gpu => {
+      this.w = mk(gpu);
+      if (cached || localF) { st.done = Date.now(); cb({ progress: 1, text: loadText(gpu) }); }
+      const job = localF ? (() => { const p = params(gpu); delete p.progressCallback; delete p.useCache; delete p.signal; return this.w.loadModel(localF, p); })()
+        : this.w.loadModelFromUrl(ggMm(m) ? { url, mmprojUrl: ggMm(m) } : url, params(gpu));
+      job.catch(() => {});
+      try { await Promise.race([job, watch(gpu)]); } finally { clearInterval(this.wd); }
+      this.gpu = gpu;
+    };
     try { await load(tryGpu); }
     catch (e) {
       const msg = String((e && e.message) || e);
       try { if (this.w) await this.w.exit(); } catch (x) {} this.w = null;
+      if (msg === "CANCELLED" || this.cancelled) throw new Error("Carga cancelada.");
+      if (msg === "STALL") { try { this.dlc.abort(); } catch (x) {} throw new Error("La descarga lleva más de un minuto parada (conexión cortada, servidor lento o sin espacio en el disco). Pulsa «Cargar» para reintentar."); }
+      if (msg === "LOAD_TIMEOUT") throw new Error("El navegador no terminó de cargar el modelo en 5 minutos; probablemente no hay memoria suficiente. Prueba un modelo más pequeño o baja el contexto.");
+      if (msg === "GPU_TIMEOUT") { st.done = Date.now(); cb({ progress: 1, text: "GPU did not respond: loading model on CPU" }); await load(false); this.gpuTO = true; }
+      else
       if (/404|not found/i.test(msg) && !localF && !(ggSrc(m) || {}).url) { url = await ggResolve(m, true); await load(tryGpu); }       // el archivo cambió de nombre en el repositorio
       else if (tryGpu && !/unknown model architecture|download|fetch|network|quota/i.test(msg)) { cb({ progress: 0.99, text: "Loading model (CPU)" }); await load(false); }
       else {
@@ -944,6 +977,7 @@ function ggFriendly(e) {
   const m = String((e && e.message) || e);
   if (/exceeds the available context|exceed_context|kv_cache_full/i.test(m)) { const x = new Error("ContextWindowSizeExceeded: " + m); x.name = "ContextWindowSizeExceeded"; return x; }
   if (/unknown model architecture|unknown.*arch/i.test(m)) return new Error("Esta versión de llama.cpp en el navegador aún no soporta la arquitectura de este modelo. Prueba otro.");
+  if (/QuotaExceeded|No space available|quota/i.test(m)) return new Error("No queda espacio en el navegador para guardar el modelo. Borra modelos que no uses («Borrar modelo del navegador») o libera espacio en el disco, y vuelve a intentarlo.");
   if (/failed to allocate|out of memory|Aborted\(|memory access out of bounds|OOM/i.test(m)) return new Error("No hay memoria suficiente para este modelo. Baja el contexto o elige uno más pequeño.");
   return e instanceof Error ? e : new Error(m);
 }
@@ -1126,7 +1160,7 @@ const el = {
   chip: $("#chip"), chipText: $("#chipText"), chat: $("#chat"), msgs: $("#msgs"), input: $("#input"),
   btnSend: $("#btnSend"), btnClear: $("#btnClear"), btnSettings: $("#btnSettings"), settings: $("#settings"),
   loadCard: $("#loadCard"), loadInfo: $("#loadInfo"), gpuWarn: $("#gpuWarn"), progWrap: $("#progWrap"), progBar: $("#progBar"),
-  progLabel: $("#progLabel"), loadErr: $("#loadErr"), btnLoad: $("#btnLoad"), btnLoadSettings: $("#btnLoadSettings"),
+  progLabel: $("#progLabel"), btnCancelLoad: $("#btnCancelLoad"), loadErr: $("#loadErr"), btnLoad: $("#btnLoad"), btnLoadSettings: $("#btnLoadSettings"),
   modelHint: $("#modelHint"), rngCtx: $("#rngCtx"), ctxOut: $("#ctxOut"), memHint: $("#memHint"),
   btnAuto: $("#btnAuto"), btnApply: $("#btnApply"), hwReport: $("#hwReport"), chkThink: $("#chkThink"),
   rngTemp: $("#rngTemp"), tempOut: $("#tempOut"), txtSys: $("#txtSys"), btnSysReset: $("#btnSysReset"), btnModel: $("#btnModel"), modelName: $("#modelName"), btnLoadModels: $("#btnLoadModels"), btnDelCache: $("#btnDelCache"), customBox: $("#customBox"), repo16: $("#repo16"), repo32: $("#repo32"),
@@ -1355,16 +1389,33 @@ function updateMemHint() {
 }
 
 /* ---------- carga del modelo ---------- */
+const lw = { t0: 0, last: 0, since: 0, label: "", pct: 0, phase: "", iv: 0 };
+function loadWatchStart() {
+  Object.assign(lw, { t0: Date.now(), last: Date.now(), since: Date.now(), label: "Iniciando", pct: 0, phase: "" });
+  el.btnCancelLoad.hidden = false;
+  clearInterval(lw.iv);
+  lw.iv = setInterval(() => {
+    if (status !== "loading") { clearInterval(lw.iv); el.btnCancelLoad.hidden = true; return; }
+    const idle = Math.round((Date.now() - lw.last) / 1000), ph = Math.round((Date.now() - lw.since) / 1000);
+    let extra = ph >= 5 ? ` · ${ph} s` : "";
+    if (/Descargando/.test(lw.label) && idle >= 20) extra += " · la descarga no avanza, esperando…";
+    else if (/GPU|memoria/.test(lw.label) && ph >= 45) extra += " · sigue trabajando (la primera vez tarda más)";
+    el.progLabel.textContent = `${lw.label} · ${lw.pct} %${extra}`;
+  }, 1000);
+}
 function onProgress(r) {
   const pct = Math.round((r.progress || 0) * 100);
   const t = r.text || "";
   const mb = t.match(/(\d+(?:\.\d+)?)\s*MB fetched/i);
   let label;
   if (/fetch/i.test(t)) label = "Descargando modelo" + (mb ? ` · ${nf0.format(+mb[1])} MB` : "");
+  else if (/did not respond/i.test(t)) label = "La GPU no respondió: cargando en la CPU";
   else if (/shader|compil|pipeline/i.test(t)) label = "Preparando la GPU (puede tardar un minuto)";
+  else if (/\(CPU\)/.test(t)) label = "Cargando el modelo en memoria (CPU)";
   else if (/load|cache/i.test(t)) label = "Cargando el modelo en memoria";
   else label = "Preparando";
   el.progBar.style.width = pct + "%";
+  lw.last = Date.now(); lw.label = label; lw.pct = pct; if (lw.phase !== label) { lw.phase = label; lw.since = Date.now(); }
   el.progLabel.textContent = `${label} · ${pct} %`;
   if (onLoadProgress) onLoadProgress(label, pct);
 }
@@ -1384,9 +1435,10 @@ async function loadModel(target) {
   const tgt = target && target.model ? target : { model: settings.model, ctx: settings.ctx };
   el.loadErr.hidden = true;
   if (hw && hw.webgpu === false && !cpuOK(MODELS[tgt.model])) return;
-  setStatus("loading");
+  setStatus("loading"); lw.cancel = false;
   if (!window.__persist && navigator.storage && navigator.storage.persist) { window.__persist = 1; navigator.storage.persist().catch(() => {}); }   // que Chrome no borre los modelos descargados
   el.progWrap.hidden = false; el.progLabel.hidden = false; el.progBar.style.width = "0%"; el.progLabel.textContent = "Iniciando…";
+  loadWatchStart();
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   const m = MODELS[tgt.model];
   let variant = currentVariant();
@@ -1416,7 +1468,8 @@ async function loadModel(target) {
       cachedFlags[m[variant]] = true;
       el.progWrap.hidden = true; el.progLabel.hidden = true;
       setStatus("ready"); saveState();
-      if (!ggEngine.gpu) notify("Modelo cargado con llama.cpp en la CPU (sin GPU): funciona, pero más despacio.", 7000);
+      if (ggEngine.gpuTO) notify("La GPU no respondió con este modelo y lo he cargado en la CPU (más lento). Si te pasa siempre, desactiva «Usar la GPU» en Ajustes para que vaya directo.", 12000);
+      else if (!ggEngine.gpu) notify("Modelo cargado con llama.cpp en la CPU (sin GPU): funciona, pero más despacio.", 7000);
       return;
     }
     if (ggEngine) { try { await ggEngine.unload(); } catch (e) {} }
@@ -1429,7 +1482,19 @@ async function loadModel(target) {
     engine = mlcEngine;
     loadedKey = null;
     try {
-      await engine.reload(modelId, opts);
+      let wd;
+      try {
+        await Promise.race([engine.reload(modelId, opts), new Promise((_, rej) => { wd = setInterval(() => {
+          if (lw.cancel) { clearInterval(wd); rej(new Error("Carga cancelada.")); }
+          else if (Date.now() - lw.last > 180000) { clearInterval(wd); rej(new Error("STUCK")); }
+        }, 1000); })]);
+      } catch (x) {
+        if (String(x && x.message) === "STUCK" || lw.cancel) {
+          try { await engine.unload(); } catch (y) {}
+          throw new Error(lw.cancel ? "Carga cancelada." : "La carga lleva 3 minutos sin avanzar. Pulsa «Cargar» para reintentar; si vuelve a pasar, prueba la versión «llama.cpp (GGUF)» de un modelo parecido o uno más pequeño.");
+        }
+        throw x;
+      } finally { clearInterval(wd); }
     } catch (e) {
       if (variant === "f16" && /f16|feature/i.test(String(e && e.message))) {
         variant = "f32"; if (hw) hw.f16 = false;
@@ -4808,6 +4873,10 @@ function showNoGpu() {
   el.gpuWarn.innerHTML = "Sin WebGPU puedes usar los modelos «llama.cpp (GGUF)» del catálogo, que funcionan con la CPU (más despacio). Este navegador no tiene WebGPU activo, y sin él no se pueden ejecutar los modelos WebLLM. Actualiza ChromeOS y Chrome a la última versión; si sigue sin funcionar, tu Chromebook puede no ser compatible (puedes comprobarlo en <code>chrome://gpu</code>).";
 }
 el.btnAuto.addEventListener("click", () => runAuto(true));
+el.btnCancelLoad.addEventListener("click", () => {
+  lw.cancel = true; el.btnCancelLoad.hidden = true; el.progLabel.textContent = "Cancelando…";
+  if (ggEngine && engine === ggEngine) ggEngine.abortLoad();
+});
 function ggBoxUpd(mdl) {
   const box = document.getElementById("ggBox"); if (!box) return;
   mdl = mdl || MODELS[settings.model];
